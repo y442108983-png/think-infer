@@ -13276,6 +13276,7 @@ int main(int argc, char** argv) {
             int64_t lb = 0, le = 0;        // the layers whose rows this cache holds - the only rows it may lend
             int32_t first = -1;            // the first slot it may lend, for the chunk that was chosen
             int32_t first_now = -1;        // where its buffers are laid out now
+            int64_t end_now = -1;          // exclusive upper slot of the current layout (kvg.lo when elastic KV active)
             int64_t lent_chunk = 0;
             std::vector<std::pair<int32_t, int32_t>> lent;
         };
@@ -13297,6 +13298,31 @@ int main(int argc, char** argv) {
             return xc.slot_offsets() ? (uint64_t) (xc.bytes() - (int64_t) xc.slot_offsets()[first])
                                      : (uint64_t) (xc.slots() - first) *
                                            (uint64_t) strata::kernels::cpu::expert_layout().max_blob;
+        };
+        // Think-Infer: exact slot/byte helpers against an arbitrary exclusive upper slot `end_slot`
+        // (e.g. `kvg.lo` when elastic KV unmaps top VMM chunks [kvg.lo .. slots-1]).
+        auto cache_slots_before = [&](const strata::core::ExpertCache& xc, int64_t end_slot, uint64_t need) -> int64_t {
+            if (need == 0) return 0;
+            if (end_slot <= 0) return -1;
+            const uint64_t end_off = xc.slot_offset(end_slot);
+            if (end_off < need) return -1;
+            const uint64_t target = end_off - need;
+            int64_t lo = 0, hi = end_slot - 1, ans = 0;
+            while (lo <= hi) {
+                const int64_t mid = lo + (hi - lo) / 2;
+                if (xc.slot_offset(mid) <= target) { ans = mid; lo = mid + 1; }
+                else hi = mid - 1;
+            }
+            return end_slot - ans;
+        };
+        auto part_slots_end = [&](const PfPart& p, int64_t end_slot, int64_t c, int64_t tail = -1) -> int64_t {
+            return cache_slots_before(*p.cache, end_slot, strata::program::split_part_figure(on_part_device, p.dev, [&] {
+                return strata::prefill::Prefill::bytes_needed(g, *p.ses, c, srcp != nullptr, tail);
+            }));
+        };
+        auto part_bytes_end = [&](const PfPart& p, int32_t first, int64_t end_slot) -> uint64_t {
+            const strata::core::ExpertCache& xc = *p.cache;
+            return xc.slot_offset(end_slot) - xc.slot_offset(first);
         };
         // #340: a layer split whose caches already hold most experts streams few of them through the prompt path, so
         // the 384-slot ring (sized for a card that streams nearly every expert of a chunk) only makes every stage's
@@ -14088,13 +14114,11 @@ int main(int argc, char** argv) {
         }
         int64_t kvg_top = borrow != nullptr ? (int64_t) lend_first : xcache.slots();
         if (borrow != nullptr && strata::core::qsa_kv_elastic() && xcache.slots() > 0) {
-            // Keep enough mapped tail slots at the top of xcache for a 512-token prefill chunk (~640-720 slots)
-            // while letting elastic KV (idx_pooled up to 1.25 GiB at 1M!) reclaim the middle of xcache on demand.
-            // While kvg.lo == kvg.top (short/medium prompts), lend() still borrows the full cache down to g_lend_keep.
-            const int64_t min_loan_slots = std::max<int64_t>(
-                640, slots_from_bytes(strata::prefill::Prefill::bytes_needed(g, ss, 512, srcp != nullptr)));
-            if ((int64_t) xcache.slots() - min_loan_slots > kvg_top)
-                kvg_top = (int64_t) xcache.slots() - min_loan_slots;
+            // Think-Infer: unmap elastic KV slots strictly from the top of xcache ([kvg.lo .. slots-1]).
+            // That keeps [0 .. kvg.lo-1] a single contiguous mapped region (sorted hottest-to-coldest),
+            // so lend() borrows [kvg.lo - need_p .. kvg.lo - 1] with up to (kvg.lo - g_lend_keep) slots
+            // (~1,800+ slots even at 64K context!) instead of dropping to a tiny 640-slot tail island.
+            kvg_top = (int64_t) xcache.slots();
         }
         kvg_start(kvg_top);
         // the penalty-history buffer: one row per verify-window row (`penalty_rows`), each the last
@@ -22206,6 +22230,9 @@ int main(int argc, char** argv) {
                     int64_t want_p = want;
                     int64_t tail_p = -1;   // the tail the layout is laid out with (-1: floor - 1)
                     int32_t first = p.first_now;
+                    const int64_t avail_end = (!o.prefill_head_alias && kvg.on && kvg.from_cache && p.cache == &xcache)
+                        ? kvg.lo
+                        : (int64_t) p.cache->slots();
                     // --prefill-head-alias: the loan laid out at start (slot 1 on) is kept; a hybrid layout cannot relayout.
                     // (STRATA_MTP_ROOM_MIN's room is not one: its slots are the drafter's own bytes, so a roomed
                     // request lends and is laid out exactly as any other - a relayout re-carves the room with it.)
@@ -22221,15 +22248,16 @@ int main(int argc, char** argv) {
                             if (!tail_ok || !Prefill::tail_matters(w, srcp != nullptr)) return -1;
                             return lr::next_tail(p.sp->chunk(), p.sp->layout_tail(), w, lr::segment_tail(tokens, w, floor_t), floor_t);
                         };
+                        const int64_t max_lend = std::max<int64_t>(0, avail_end - (int64_t) g_lend_keep);
                         tail_p = tail_for(want_p);
-                        int64_t need_p = part_slots(p, want_p, tail_p);
+                        int64_t need_p = part_slots_end(p, avail_end, want_p, tail_p);
                         int64_t want_cut = want;   // the chunk this request asked for (the equal one when keep_equal took it)
 #if defined(STRATA_PREFILL_FUSED) && !defined(STRATA_PREFILL_MMQ)
                         if (pf_declined_eq > 0 && want == want_full) {
                             const int64_t eq_w = loan_chunk(tokens, pf_declined_eq);
                             const int64_t eq_tail = tail_for(eq_w);
-                            const int64_t eq_need = part_slots(p, eq_w, eq_tail);
-                            if (strata::prefill::equal_cut::keep_equal(need_p, eq_need, (int64_t) p.cache->slots() - (int64_t) g_lend_keep)) {
+                            const int64_t eq_need = part_slots_end(p, avail_end, eq_w, eq_tail);
+                            if (strata::prefill::equal_cut::keep_equal(need_p, eq_need, max_lend)) {
                                 std::fprintf(stderr, "strata serve: prompt chunk %lld -> %lld tokens for this request: the old cut's "
                                              "buffers do not fit the slots that can be lent, the equal cut's do\n",
                                              (long long) want_p, (long long) eq_w);
@@ -22240,13 +22268,10 @@ int main(int argc, char** argv) {
                             }
                         }
 #endif
-                        const int64_t max_lend = (kvg.on && kvg.from_cache && kvg.lo < kvg.top && p.cache == &xcache)
-                            ? std::max<int64_t>(0, (int64_t) p.cache->slots() - kvg.top)
-                            : std::max<int64_t>(0, (int64_t) p.cache->slots() - (int64_t) g_lend_keep);
                         while ((need_p <= 0 || need_p > max_lend) && want_p > 256) {
                             want_p = std::max<int64_t>(256, want_p / 2 / 256 * 256);
                             tail_p = tail_for(want_p);
-                            need_p = part_slots(p, want_p, tail_p);
+                            need_p = part_slots_end(p, avail_end, want_p, tail_p);
                         }
                         if (need_p <= 0 || need_p > max_lend) {
                             e = "prefill: no chunk of this request fits the slots that can be lent (#2090)";
@@ -22260,14 +22285,15 @@ int main(int argc, char** argv) {
                             std::fprintf(stderr, "strata serve: the loan for a chunk of %lld tokens (%lld slots) is larger than the "
                                          "auto chunk's (%lld slots): starting it earlier (#2090)\n", (long long) want_p,
                                          (long long) need_p, (long long) (p.cache->slots() - p.first));
-                        first = (int32_t) (p.cache->slots() - need_p);
+                        first = (int32_t) (avail_end - need_p);
                     }
-                    if (want_p != p.sp->chunk() || first != p.first_now ||
+                    if (want_p != p.sp->chunk() || first != p.first_now || avail_end != p.end_now ||
                         (tail_p >= 0 && tail_p != p.sp->layout_tail()) ||
                         p.sp->stage_pages() != Prefill::stage_pages_needed(*p.ses)) {
                         const auto t_rl = Clock::now();
-                        if (!p.sp->relayout(want_p, p.cache->device_slot(first), part_bytes(p, first), e, tail_p)) return false;
+                        if (!p.sp->relayout(want_p, p.cache->device_slot(first), part_bytes_end(p, first, avail_end), e, tail_p)) return false;
                         p.first_now = first;
+                        p.end_now = avail_end;
                         if (tail_p >= 0) {
                             static bool said = false;
                             if (!said) {
@@ -22285,7 +22311,7 @@ int main(int argc, char** argv) {
                     for (int64_t l = p.lb; l < p.le; ++l)              // THIS participant's layers only
                         for (int64_t ex = 0; ex < g.n_expert; ++ex) {
                             const size_t i = (size_t) (l * g.n_expert + ex);
-                            if (host_res[i] >= first) {
+                            if (host_res[i] >= first && host_res[i] < avail_end) {
                                 p.lent.emplace_back((int32_t) i, host_res[i]);
                                 host_res[i] = strata::core::kNotResident;
                                 any = true;

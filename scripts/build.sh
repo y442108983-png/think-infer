@@ -37,10 +37,12 @@ CUDA_ARCH="${CUDA_ARCH:-86}"
 echo "[think-infer] Building CUDA engine (sm_${CUDA_ARCH}, geometry=q4_lite, jobs=${JOBS})..."
 "$CMAKE" -S "$ROOT/engine" -B "$ROOT/build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
+  -DSTRATA_ENABLE_CUDA=ON \
+  -DSTRATA_OWN_CPU_QUANT=ON \
   -DCMAKE_CUDA_ARCHITECTURES="$CUDA_ARCH" \
   -DSTRATA_GEOMETRY=q4_lite \
   -DSTRATA_NATIVE_EXPERTS=ON \
-  -DSTRATA_Q4_OPT=1
+  -DSTRATA_BUILD_TESTS=OFF
 
 "$CMAKE" --build "$ROOT/build" --target strata -j "$JOBS"
 echo "[think-infer] Engine ready: $ROOT/build/strata"

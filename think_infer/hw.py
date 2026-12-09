@@ -259,7 +259,7 @@ def build_tuning_plan(
         )
 
     resident = ram_gib >= 12.0
-    headroom_gib = 1.5 if ram_gib <= 18.0 else 3.0
+    headroom_gib = 1.0 if ram_gib <= 18.0 else 2.5
     if not resident:
         notes.append("RAM < 12 GiB: falling back to --mmap-experts instead of page-locked resident complement")
 
@@ -289,6 +289,7 @@ def build_tuning_plan(
         "OPEN_INFER_PF_IQ_DOWN": "1",
         "OPEN_INFER_CPU_IQ_DOWN": "1",
         "OPEN_INFER_NO_ROPE_TABLE": "1",
+        "OPEN_INFER_PLE_DEDUP": "1",
     }
     if cc_num >= 8.0 or (gpu is not None and not gpu.compute_cap):
         # Verified 0-ULP Ampere+ prefill kernels (FP32 fused MoE combine+HC write, warp GDN norm, 0-spill QSA TC v2)
@@ -297,10 +298,13 @@ def build_tuning_plan(
         env_overrides["STRATA_SELECT_TC_V2"] = "1"
     if is_linux:
         env_overrides["OPEN_INFER_IO_URING"] = "1"
-        notes.append("Linux io_uring DirectFile (SQ=1024, --ple-inflight 512) + cost-aware MTP (STRATA_SPEC_COST=1) + 0-ULP fused prefill + AVX2/512 multi-token CPU IQ down")
+        notes.append("Linux io_uring DirectFile (SQ=1024, --ple-inflight 512) + 0-ULP PLE dedup + cost-aware MTP (STRATA_SPEC_COST=1) + 0-ULP fused prefill + AVX2/512 multi-token CPU IQ down")
     if tier in ("compact-6gb", "mid-8-12gb"):
-        # With 40/40 layers fused on INT8 Tensor Cores + 192-slot ring, streamed fused prefill beats CPU-share above 1K tokens with zero KL drift.
-        env_overrides["STRATA_PREFILL_CPU_SHARE_MAX"] = "1024"
+        # Arm CPU prefill share for prompts <= 2,560 tokens (halving short-prompt PCIe traffic), while keeping
+        # 4K+ prompts on pure fused GPU + 192-slot ring (fitting a full MoE layer's streamed experts to cut wait_copy <1.2%).
+        env_overrides["STRATA_PREFILL_CPU_SHARE"] = "auto"
+        env_overrides["STRATA_PREFILL_CPU_SHARE_MAX"] = "2560"
+        env_overrides["STRATA_PREFILL_RING"] = "192"
     if resident:
         # Avoid burning ~9 ms/round on file-tier RouterLookahead & pread prefetch when experts live in RAM
         env_overrides["STRATA_LOOKAHEAD"] = "0"
