@@ -1,0 +1,50 @@
+Think-Infer Third-Party Notices & Attributions
+=============================================
+
+Think-Infer builds upon and extends the Strata inference engine with original
+consumer-GPU optimizations, CUDA kernels, automatic hardware tuning, and
+end-to-end model packing/benchmarking tooling.
+
+1. Strata Inference Engine (MIT License)
+   - Upstream: https://github.com/Niko1221/Strata (v0.2.29)
+   - Copyright (c) 2026 Niko1221 and the Strata contributors
+   - License: MIT (see LICENSE)
+   - Think-Infer modifications and original additions:
+     * Zero-VRAM Indexed Draft Head CUDA GEMV kernel (`native_mmvq_indexed`)
+       supporting Q6_K, Q8_0, Q4_K, Q5_K, Q3_K, IQ4_XS, Q4_0, Q5_0, IQ4_NL,
+       and Q2_0 without copying a subset head into VRAM.
+     * Automatic disabling of redundant file-tier RouterLookahead & IO prefetch
+       when resident RAM complement covers all remaining MoE experts.
+     * IQ2_S (ggml type 22) decode down-projection GPU kernel enablement in
+       `STRATA_D_FMTS` and 40/40 layer fused INT8 Tensor Core prefill down
+       projections for `IQ2_S` (type 22) and `IQ3_XXS` (type 18) in
+       `moe_fused_iq.cu`.
+     * Zero-dependency native Linux `io_uring` `DirectFile` backend (`SQ=1024,
+       CQ=2048, O_DIRECT`) in `direct_file.cpp` for high-IOPS PLE reads.
+     * Zero-bubble fused prefill ring sizing (`192` slots at 75-89% pinned
+       share), 64-slot pinned host `Stager`, elastic 1M prefill KV staging
+       (`m.stage`), and first-shared-layer cold-gate fix in `prefill.cpp`.
+     * Zero-overhead 1M context stack: on-the-fly RoPE table skip
+       (`OPEN_INFER_NO_ROPE_TABLE=1`), elastic VMM `idx_pooled`, 2 MiB-aligned
+       chunked UVA `ElasticHostPool` with chunk-boundary-safe async KV DMA
+       (`layer.cpp`, `kv_stream.cu`), and `--kv-grow` enablement alongside
+       `--kv-resident` & `--resident-experts` (`generate.cpp`).
+     * Multi-token AVX2/AVX-512 CPU `IQ2_S`/`IQ3_XXS` down-projection dispatch
+       (`iq256x_rows`/`iq512x_rows`, `OPEN_INFER_CPU_IQ_DOWN=1`) in
+       `native_expert.cpp`.
+     * Hardware-aware auto-tuner (`think_infer.hw`), unified CLI (`think-infer`),
+       automated model packer (`think-infer pack`), compact CJK+EN draft vocab
+       builder (`think-infer vocab`), and reproducible benchmark suite
+       (`think-infer bench`).
+
+2. Additional Upstream Third-Party Notices
+   - See the `notices/` directory for third-party notices carried forward from
+     Strata:
+     * DFLASH2-TJM8874-MIT.txt (MIT License)
+     * INKLING-2-MINI-DFLASH2-APACHE-2.0.txt (Apache License 2.0)
+     * QWEN4-35B-A3B-APACHE-2.0.txt (Apache License 2.0)
+
+3. Model Weights
+   - No model weights are distributed in this repository. Users download
+     weights directly from their upstream providers (e.g., Qwen / Unsloth on
+     Hugging Face or ModelScope) under their respective model licenses.

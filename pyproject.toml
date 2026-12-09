@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "think-infer"
+version = "0.1.0"
+description = "High-throughput hybrid GPU+CPU MoE & multimodal inference engine tuned for 4-12 GB consumer GPUs"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+    { name = "Think-Infer Contributors" }
+]
+keywords = ["llm", "moe", "inference", "cuda", "speculative-decoding", "gguf", "qwen", "multimodal"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: C++",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.scripts]
+think-infer = "think_infer.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["think_infer*"]

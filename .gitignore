@@ -1,0 +1,35 @@
+# Build artifacts
+build/
+build-*/
+dist/
+*.egg-info/
+__pycache__/
+*.py[cod]
+*.so
+*.dylib
+*.dll
+*.o
+*.a
+.cmake/
+CMakeCache.txt
+CMakeFiles/
+
+# Models, weights, packs, and runtime state (never commit weights)
+*.gguf
+*.strata
+*.safetensors
+*.bin
+!runtime/data/draft_vocab*.bin
+.strata-home/
+.open-infer-home/
+.runtime-*.json
+*.log
+
+# Environments & IDEs
+.venv*/
+venv/
+.pytest_cache/
+.mypy_cache/
+.vscode/
+.idea/
+.DS_Store
