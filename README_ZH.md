@@ -1,12 +1,12 @@
 <h1 align="center">Think-Infer</h1>
 
 <p align="center">
-  <b>面向 4–12 GB 显卡的本地大模型推理引擎，支持 35B 多模态模型与 1M（100 万）上下文。</b>
+  <b>在 4–12 GB 显卡上流畅运行 Qwen4-35B-A3B（支持 1M 上下文与多模态看图），6 GB 笔记本实测最高 92.5 tok/s。</b>
 </p>
 
 <p align="center">
   <a href="README.md">English</a> ·
-  <a href="#实测性能">实测性能</a> ·
+  <a href="#qwen4-35b-a3b-实测性能">Qwen4-35B-A3B 实测性能</a> ·
   <a href="#核心特性">核心特性</a> ·
   <a href="#主要改进">主要改进</a> ·
   <a href="#快速开始">快速开始</a> ·
@@ -16,7 +16,7 @@
 
 ---
 
-**Think-Infer** 是一个专注于小显存消费级电脑（4–12 GB 显存 + 16 GB 内存）的本地推理引擎。在普通的 **RTX 3060 6 GB 笔记本** 上，默认开启 **1M 上下文** 运行 **Qwen4-35B-A3B** 多模态模型：
+**Think-Infer** 是一个面向 4–12 GB 消费级显卡与 16 GB 内存电脑的本地推理引擎，专为 **Qwen4-35B-A3B**（GGUF、多模态、1M 超长上下文）等大参数 MoE 模型深度优化。在普通的 **RTX 3060 6 GB 笔记本** 上，默认开启 **1M 上下文** 运行 **Qwen4-35B-A3B**：
 
 - **生成速度**：标准 4 题 HTTP 跑分均值 **79.4 tok/s**（峰值 **82.1 tok/s**），连续对话峰值 **92.5 tok/s**
 - **长文读取**：1.8K 文本 **950 tok/s**，4K 冷启动文本 **970 tok/s**，6.4K 热态长文 **1,286 tok/s**
@@ -26,10 +26,10 @@
 
 ---
 
-## 实测性能
+## Qwen4-35B-A3B 实测性能
 
 测试环境：RTX 3060 Laptop（6 GB 显存）、Ryzen 7 5800H（8 核 16 线程）、15 GiB 内存、Ubuntu Linux。  
-测试模型：`Qwen4-35B-A3B`（`UD-IQ2_XS`，搭配草稿预测层与图像理解模块）。
+测试模型：**Qwen4-35B-A3B**（`UD-IQ2_XS` GGUF，搭配草稿预测层与图像理解模块）。
 
 ### 1. 标准 4 题 HTTP 跑分（`think-infer bench`，1M 上下文开启）
 

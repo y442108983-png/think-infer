@@ -5,14 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "think-infer"
 version = "0.1.0"
-description = "High-throughput hybrid GPU+CPU MoE & multimodal inference engine tuned for 4-12 GB consumer GPUs"
+description = "Run Qwen4-35B-A3B (1M context, multimodal) on 4-12 GB consumer GPUs — local hybrid GPU+CPU MoE inference engine"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 authors = [
     { name = "Think-Infer Contributors" }
 ]
-keywords = ["llm", "moe", "inference", "cuda", "speculative-decoding", "gguf", "qwen", "multimodal"]
+keywords = ["qwen4-35b-a3b", "qwen4", "qwen", "llm", "moe", "inference", "cuda", "speculative-decoding", "gguf", "1m-context", "multimodal"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",

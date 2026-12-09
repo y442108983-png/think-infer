@@ -1,12 +1,12 @@
 <h1 align="center">Think-Infer</h1>
 
 <p align="center">
-  <b>Local LLM inference engine for 4–12 GB GPUs — run 35B multimodal models with a 1M context window.</b>
+  <b>Run Qwen4-35B-A3B with 1M context and vision on 4–12 GB GPUs — up to 92.5 tok/s on a 6 GB laptop.</b>
 </p>
 
 <p align="center">
   <a href="README_ZH.md">简体中文</a> ·
-  <a href="#performance">Performance</a> ·
+  <a href="#qwen4-35b-a3b-performance">Qwen4-35B-A3B Performance</a> ·
   <a href="#key-features">Key Features</a> ·
   <a href="#key-improvements">Key Improvements</a> ·
   <a href="#quick-start">Quick Start</a> ·
@@ -16,7 +16,7 @@
 
 ---
 
-**Think-Infer** is a local inference engine tailored for consumer GPUs with limited VRAM (4–12 GB VRAM, 16 GB RAM). On a standard **RTX 3060 Laptop (6 GB VRAM)** running **Qwen4-35B-A3B** with **1M context enabled by default**:
+**Think-Infer** is a local GPU + CPU inference engine built to run **Qwen4-35B-A3B** (GGUF, multimodal, 1M context) and other large MoE models fast on 4–12 GB consumer GPUs and 16 GB laptops. On a standard **RTX 3060 Laptop (6 GB VRAM)** running **Qwen4-35B-A3B** with **1M context enabled by default**:
 
 - **Generation speed**: **79.4 tok/s** warm average (**82.1 tok/s** peak) on the 4-prompt HTTP benchmark, and up to **92.5 tok/s** peak in continuous chat/coding
 - **Prompt reading**: **950 tok/s** on 1.8K prompts, **970 tok/s** on 4K cold prompts, and up to **1,286 tok/s** on warm 6.4K documents
@@ -26,10 +26,10 @@
 
 ---
 
-## Performance
+## Qwen4-35B-A3B Performance
 
 Test machine: RTX 3060 Laptop (6 GB VRAM), Ryzen 7 5800H (8C/16T), 15 GiB RAM, Ubuntu Linux.  
-Model: `Qwen4-35B-A3B` (`UD-IQ2_XS`, with speculative draft layer and vision encoder).
+Model: **Qwen4-35B-A3B** (`UD-IQ2_XS` GGUF, with speculative draft layer and vision encoder).
 
 ### 1. Standardized 4-Prompt HTTP Benchmark (`think-infer bench`, 1M Context Active)
 
