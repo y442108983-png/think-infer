@@ -24,6 +24,7 @@
 #include "strata/kernels/native_qsa.hpp"
 #include "strata/kernels/native_rope.hpp"
 #include "strata/kernels/native_router.hpp"
+#include "strata/kernels/route_prior.hpp"
 #include "strata/core/halo_q4.hpp"
 #include "strata/core/q4_opt.hpp"
 #include "strata/core/rdna23_opt.hpp"
@@ -1577,9 +1578,13 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
             else router_top10(logits_ + t * g.n_expert, 1, (int) g.n_expert, (int) K, ids_ + t * K, w_ + t * K, cs);
         }
         }
-        if (rr_res_ != nullptr && rr_margin_ > 0.0f && g.n_expert == 512 && K == 10) {
+        const bool mtp_route_shape_ok = (g.n_expert == 512 && K == 10) || (g.n_expert == 256 && K == 8);
+        if (rp_res_ != nullptr && rp_lambda_ > 0.0f && mtp_route_shape_ok) {
+            route_prior_topk(logits_, rp_res_, rp_lambda_, ids_, w_, T, (int) g.n_expert, (int) K, cs);
+        }
+        if (rr_res_ != nullptr && rr_margin_ > 0.0f && mtp_route_shape_ok) {
             try {
-                native_route_resident(logits_, ids_, w_, rr_res_, T, rr_margin_, rr_lo_, rr_hi_, nullptr, cs);
+                native_route_resident_topk(logits_, ids_, w_, rr_res_, T, (int) g.n_expert, (int) K, rr_margin_, rr_lo_, rr_hi_, nullptr, cs);
             } catch (const std::exception& e) { err = std::string("mtp route-resident: ") + e.what(); return false; }
         }
         g_mp.stamp(9, cs);

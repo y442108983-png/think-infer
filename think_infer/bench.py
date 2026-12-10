@@ -82,8 +82,8 @@ def run_benchmark(
         gtok = int(usg.get("completion_tokens", tim.get("predicted_n", 0)) or 0)
         ptps = float(tim.get("prompt_per_second", 0.0) or 0.0)
         gtps = float(tim.get("predicted_per_second", gtok / max(wall, 1e-6)) or 0.0)
-        mtp_acc = int(tim.get("draft_accepted", 0) or 0)
-        mtp_tot = int(tim.get("draft_proposed", tim.get("draft_total", 0)) or 0)
+        mtp_acc = int(tim.get("draft_n_accepted", tim.get("draft_accepted", 0)) or 0)
+        mtp_tot = int(tim.get("draft_n", tim.get("draft_proposed", tim.get("draft_total", 0))) or 0)
         results.append(
             {
                 "name": name,

@@ -64,6 +64,11 @@ public:
     void set_route_resident(const int32_t* res_row, float margin, int lo, int hi) {
         rr_res_ = res_row; rr_margin_ = margin; rr_lo_ = lo; rr_hi_ = hi;
     }
+    /// STRATA_ROUTE_PRIOR (opt-in, changes the output): align the draft layer's router with the verifier's
+    /// cache-conditioned routing prior using the last layer's residency row (`res_row`).  nullptr switches it off.
+    void set_route_prior(const int32_t* res_row, float lambda) {
+        rp_res_ = res_row; rp_lambda_ = lambda;
+    }
     /// At most this many drafts per round (below max_t - 1): a window longer than the MTP's comes from elsewhere.
     void set_max_drafts(int k) { max_drafts_ = k; }
     /// --mtp-hnorm stream (opt-in; before the first draft or prefill): pre_fc_norm_hidden normalizes each
@@ -396,6 +401,8 @@ private:
     const int32_t* rr_res_ = nullptr;
     float rr_margin_ = 0.0f;
     int rr_lo_ = 6, rr_hi_ = 9;
+    const int32_t* rp_res_ = nullptr;
+    float rp_lambda_ = 0.0f;
     float* probs_ = nullptr;
     uint8_t* arg_scratch_ = nullptr;   ///< argmax_rows' and row_top_prob_split's partials and counters
     uint8_t* top_scratch_ = nullptr;

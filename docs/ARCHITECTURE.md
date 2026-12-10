@@ -18,7 +18,7 @@ flowchart LR
     COMB --> HEAD["Main Output Head (Q6_K / Q8_0 in VRAM)"]
     HEAD -.->|"Zero-VRAM Indirect Row Read (0.23 MiB Index)"| MTP["MTP Q2_0/Q4 Drafter (Indexed Draft Head)"]
     MTP -->|"Speculative Draft Tokens"| P
-    IMG["Input Image"] --> VIT["Elastic CPU AVX2 Vision Encoder (0 MiB VRAM)"]
+    IMG["Input Image"] --> VIT["Dual-Mode Vision Encoder (0-VRAM CPU / 30x CUDA --vision-gpu)"]
     VIT -->|"Visual Embeddings (GENI)"| P
 ```
 
@@ -40,11 +40,11 @@ When `--resident-experts` places the entire non-GPU expert complement into page-
 ## 3. Small-VRAM Budget Engineering
 
 On 6 GB GPUs, every 100 MiB saved translates directly into ~105 additional hot MoE experts in VRAM:
-- **Elastic KV (`--kv q4_0 --kv-grow`)**: Allocates KV VRAM lazily via CUDA Virtual Memory Management (VMM) as context grows, lending unused KV capacity to the GPU hot-expert cache.
+- **Elastic INT8 KV (`--kv int8 --kv-grow`)**: Allocates KV VRAM lazily via CUDA Virtual Memory Management (VMM) as context grows, lending unused KV capacity to the GPU hot-expert cache while unlocking Ampere+ **INT8 `m16n8k32` Tensor-Core QSA attention** (`launch_i8v3`, **2.3× faster** prompt attention vs `q4_0` with zero `fwht256` rotation overhead and higher 8-bit precision, costing only ~54 MiB / 57 slots for 8,192 resident cells).
 - **Zero-Overhead CUDA Graphs (`--lookup-max-t 0`)**: Avoids capturing unused multi-length prompt-lookup CUDA graphs (~60–105 MiB saved).
-- **Compact MTP (`Q2_0` experts + `--mtp-q4 proj`)**: Shrinks the MTP draft layer from ~512 MiB to ~265 MiB total VRAM.
-- **Asynchronous Adaptive Tier (`--adapt-async 1`, `STRATA_ADAPT_NOWAIT=1`)**: Moves expert cache promotions off the critical decode path, eliminating ~5 ms/round of synchronous PCIe stalls.
-- **Elastic CPU Vision (`strata-vision`, 0 MiB VRAM)**: Runs multimodal image encoding on CPU AVX2 threads on demand and auto-unloads after 120 s idle so multimodal capabilities never steal a single MiB of GPU expert cache.
+- **Compact MTP (`Q2_0` experts + `--mtp-q4 proj`)**: Shrinks the MTP draft layer from ~512 MiB to ~332 MiB total VRAM.
+- **Asynchronous Adaptive Tier (`--adapt-async 1`, `STRATA_ADAPT_NOWAIT=1`, `--expert-profile-save`)**: Moves expert cache promotions off the critical decode path, eliminating ~5 ms/round of synchronous PCIe stalls, and persists learned hot-expert rankings to `.think-infer-home/learned-profile.bin` every 5 minutes and on exit for warm restarts.
+- **Dual-Mode Elastic Vision (`strata-vision`)**: Defaults to 0 MiB VRAM elastic CPU AVX2 (auto-sized to 75% of logical threads, unloading after 180 s idle). Passing `--vision-gpu` runs `vit_gpu.cu` on CUDA (`41.5 ms` for 384×384 / `17.7 ms` for 256×256 — **30× faster**), automatically reserving `1,280 MiB` VRAM on compact GPUs and unloading after 180 s idle.
 
 ## 4. `IQ2_S` (ggml type 22) & `IQ3_XXS` (ggml type 18) Full-Stack GPU Support
 
@@ -72,12 +72,24 @@ Allocating a 1M-token context naively consumes **~8.5 GiB** upfront across VRAM 
 
 ## 8. Strata `v0.2.29` Core Integration, Cost-Aware MTP & Curated `sm_86` Kernels
 
-Think-Infer's 12-file 6 GB + 1M patchset is rebased cleanly onto upstream **Strata `v0.2.29`**, inheriting single-launch 256-expert MoE prefill (`kMaxBatch=256`), `IQ2_S` mode-8 LDS down, single-stream MTP fusions (`STRATA_MTP_FUSE_HEAD_GR` + `STRATA_MTP_FUSE_PICK`, composing directly with `native_mmvq_indexed`), `STRATA_Q6K_CPASYNC`, `IQ1_S`/`IQ1_M` support, and `sm_86` correctness fixes.
+Think-Infer's 6 GB + 1M patchset is rebased cleanly onto upstream **Strata `v0.2.29`**, inheriting single-launch 256-expert MoE prefill (`kMaxBatch=256`), `IQ2_S` mode-8 LDS down, `STRATA_Q6K_CPASYNC`, `IQ1_S`/`IQ1_M` support, and `sm_86` correctness fixes.
 
-Controlled A/B screening on RTX 3060 Laptop 6 GB (`sm_86`) established the final default runtime bundle in `think_infer/hw.py`:
-- **Enabled (Verified Wins)**:
-  - `STRATA_SPEC_COST=1`: Dynamically halts draft chains where measured hybrid GPU+CPU verify cost exceeds expected token gain — lifting 6 GB MTP acceptance to **72–84%** and boosting standardized 4-prompt HTTP decode from `71.73 → 77.70 tok/s` (**+8.3%**, 100% lossless).
-  - `STRATA_PF_FUSE_COMBINE_WRITE=1`, `STRATA_GDN_NORM_WARP=1`, `STRATA_SELECT_TC_V2=1`: Three 0-ULP Ampere+ prefill kernels that lift the full 1M stack to **79.43 tok/s warm avg / 82.10 tok/s peak** (`950.4 tok/s` 1.8K prefill) and **92.52 tok/s peak** on live `--serve`.
-- **Rejected (Measured Regressions on 6 GB)**:
-  - `STRATA_RESIDENT_PLAN_FAST=2` + `STRATA_EMB_REUSE_ACCOUNT=1`: Regressed 6 GB warm decode (`77.70 → 72.70 tok/s`).
-  - `--spec 5`: Captured an extra 7-token CUDA Graph (~22 MiB VRAM), evicting ~24 hot expert slots and hurting long-prompt prefill.
+Controlled A/B screening on RTX 3060 Laptop 6 GB (`sm_86`) established the default runtime bundle in `think_infer/hw.py`:
+- **Enabled (Verified Exact / Numerically Validated Wins)**:
+  - `STRATA_SPEC_COST=1`: Dynamically halts draft chains where measured hybrid GPU+CPU verify cost exceeds expected token gain — lifting 6 GB MTP acceptance to **72–85%** and boosting standardized 4-prompt HTTP decode from `71.73 → 79.4 tok/s` (100% lossless).
+  - `STRATA_PF_FUSE_COMBINE_WRITE=1`, `STRATA_PF_FUSE_INJECT=1` (live parity validated `rel = 8e-7..6e-6`, skipping 80 cuBLAS GEMMs per chunk), `STRATA_GDN_NORM_WARP=1`, `STRATA_SELECT_TC_V2=1`, `OPEN_INFER_PLE_DEDUP=1`.
+  - `--kv int8` (`launch_i8v3` INT8 Tensor-Core QSA attention): cuts QSA prompt attention by **2.3×** (`2,795 → 1,235 ms` at 24K; `388 → 166 ms` at 4K), lifting 4K prefill up to **1,594 tok/s**, 24K up to **1,758 tok/s**, and 64K up to **1,651 tok/s** (`92.6 tok/s` 64K decode) while speeding up long-context decode by +5–8 tok/s.
+  - `STRATA_PREFILL_RING=192` + `STRATA_PREFILL_CPU_SHARE=auto` (`MAX=2560`): keeps PCIe `wait_copy` under `0.8–1.9%` on 24K–64K prompts while halving streamed experts on short (`<= 2.5K`) prompts.
+- **Rejected (Measured Regressions or Quality Failures on 6 GB `q4_lite`)**:
+  - `STRATA_FUSE_HEAD_GR=1` / `STRATA_MTP_FUSE_HEAD_GR=1`: corrupted greedy code generation on Qwen4 (`q4_lite`).
+  - `STRATA_QSA_SPLIT_ATTN=1`: thrashed the 3 MiB L2 cache on 30-SM RTX 3060, regressing 64K decode to 23.6 tok/s.
+  - `STRATA_L2_PF=1`, `STRATA_PF_SG_DOT=1`, `STRATA_SELECT_TWO_PASS=1`, `STRATA_SEL_OVERLAP=1`, `STRATA_GDN_TC_NP=2`, `STRATA_PF_FUSED_NT=256`, `STRATA_PF_FUSED_F16=1`: neutral or regressed on 6 GB `sm_86`.
+  - `STRATA_RESIDENT_PLAN_FAST=2` + `STRATA_EMB_REUSE_ACCOUNT=1`: regressed 6 GB warm decode (`77.70 → 72.70 tok/s`).
+
+## 9. Qwen4 (`256×8`) Resident-Affinity Turbo Routing & Aligned MTP (`--turbo`)
+
+Upstream resident-affinity kernels (`route_prior.cu`, `native_router.cu`) were originally specialized only for `(512, 10)` MoE shapes. Think-Infer templates both kernels for `(256, 8)` (`Qwen4-35B-A3B`) and wires `STRATA_ROUTE_PRIOR` directly into `MtpDrafter` (`mtp.hpp`, `mtp.cpp`, `generate.cpp`, `STRATA_ROUTE_PRIOR_MTP=1`) so draft and verifier routing stay aligned (+10% warm decode vs unaligned MTP):
+- **Default (`think-infer serve`)**: 100% exact routing (`79.4 tok/s` HTTP warm avg / `92.5 tok/s` chat peak).
+- **`--turbo` (`balanced`)**: Leaves Top-5 routed experts 100% untouched; swaps tail ranks `5–7` to GPU-resident experts within a `0.60` logit margin (`STRATA_ROUTE_RESIDENT=0.60`, `RANKS=5-7`, `MTP=1`).
+- **`--turbo max`**: Applies a mild cache-conditioned logit prior (`STRATA_ROUTE_PRIOR=0.60`, `STRATA_ROUTE_PRIOR_MTP=1`) with unbiased router softmax weights — reaching **115–130 tok/s** on RTX 3060 6 GB while passing executable code (`fib_fast`, `LRUCache`, `merge_intervals`), math, and long-context retrieval gates.
+- Paired with `--vision-gpu`, end-to-end multimodal / Robot VLA distinct-frame latency drops from `6.9–9.6 s` (baseline) → `3.0–3.2 s` (12T CPU vision) → **`1.34–1.61 s` (384×384) / `1.06 s` (256×256)** at `108–113 tok/s` decode on 6 GB VRAM.

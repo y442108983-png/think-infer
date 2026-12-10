@@ -48,8 +48,12 @@ echo "[think-infer] Building CUDA engine (sm_${CUDA_ARCH}, geometry=q4_lite, job
 echo "[think-infer] Engine ready: $ROOT/build/strata"
 
 if [[ "$BUILD_VISION" == "1" ]] && [[ -d "$ROOT/runtime/tools/vision" ]]; then
-  echo "[think-infer] Building elastic CPU AVX2 vision encoder..."
-  "$CMAKE" -S "$ROOT/runtime/tools/vision" -B "$ROOT/build-vision" -G Ninja -DCMAKE_BUILD_TYPE=Release
+  echo "[think-infer] Building dual-mode (CPU AVX2 + optional CUDA --gpu) vision encoder (sm_${CUDA_ARCH})..."
+  "$CMAKE" -S "$ROOT/runtime/tools/vision" -B "$ROOT/build-vision" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DSTRATA_VISION_CUDA=ON \
+    -DSTRATA_PORTABLE=OFF \
+    -DCMAKE_CUDA_ARCHITECTURES="$CUDA_ARCH"
   "$CMAKE" --build "$ROOT/build-vision" --target strata-vision -j "$JOBS"
   echo "[think-infer] Vision encoder ready: $ROOT/build-vision/bin/strata-vision"
 fi

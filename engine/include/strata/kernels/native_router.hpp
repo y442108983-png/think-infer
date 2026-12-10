@@ -28,4 +28,8 @@ void native_router_topk_logits(const float* logits, int32_t* ids, float* weights
 /// `stats` is nullptr or 4 device uint64 counters: tail entries seen, swaps, non-resident before, non-resident after.
 void native_route_resident(const float* logits, int32_t* ids, float* weights, const int32_t* res_layer, int n_tok, float margin,
                            int rank_lo, int rank_hi, unsigned long long* stats, void* stream);
+/// Generalized residency-biased tail routing supporting (512, 10) and (256, 8) (Qwen4-35B-A3B).
+void native_route_resident_topk(const float* logits, int32_t* ids, float* weights, const int32_t* res_layer, int n_tok,
+                                int n_expert, int top_k, float margin, int rank_lo, int rank_hi,
+                                unsigned long long* stats, void* stream);
 }

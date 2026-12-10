@@ -14155,6 +14155,17 @@ int main(int argc, char** argv) {
                              (long long) (g.n_layers - 1), margin, lo, hi);
             }
         }
+        // STRATA_ROUTE_PRIOR -> align MTP draft router with verifier's cache-conditioned routing (disable with STRATA_ROUTE_PRIOR_MTP=0)
+        if (use_mtp && stages.empty() && thits.d_res != nullptr && std::getenv("STRATA_ROUTE_PRIOR") != nullptr) {
+            const char* rpm = std::getenv("STRATA_ROUTE_PRIOR_MTP");
+            const bool rp_mtp_on = (rpm == nullptr || rpm[0] == '\0' || std::atoi(rpm) != 0);
+            const float rp_lam = (float) std::atof(std::getenv("STRATA_ROUTE_PRIOR"));
+            if (rp_mtp_on && rp_lam > 0.0f) {
+                mtp.set_route_prior(thits.d_res + (size_t) (g.n_layers - 1) * (size_t) g.n_expert, rp_lam);
+                std::fprintf(stderr, "strata generate: STRATA_ROUTE_PRIOR_MTP: the MTP draft's router uses layer %lld's resident prior (lambda %g)\n",
+                             (long long) (g.n_layers - 1), rp_lam);
+            }
+        }
         vh.h_res = host_res.empty() ? nullptr : host_res.data();
         vh.cache_base = thits.cache_base;
         vh.blob = thits.blob;

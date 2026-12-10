@@ -191,6 +191,8 @@ def build_tuning_plan(
     spec_k: int | None = None,
     spec_min_p: float | None = None,
     pcie_frac: float | None = None,
+    turbo: str | None = None,
+    vision_gpu: bool = False,
 ) -> TuningPlan:
     """Compute an empirically validated runtime plan for the detected GPU/CPU/RAM."""
     gpu = hw.primary_gpu
@@ -202,7 +204,7 @@ def build_tuning_plan(
 
     if free_mib <= 7000:
         tier = "compact-6gb"
-        kv_format = "q4_0"
+        kv_format = "int8"  # Unlocks sm_80+ INT8 m16n8k32 Tensor-Core QSA attention (2.3x faster attn, 0 fwht256, +40 MiB VRAM vs q4_0)
         kv_grow = True
         default_ctx = 1_048_576 if is_linux else 8192
         default_kv_res = 8192
@@ -213,10 +215,10 @@ def build_tuning_plan(
         default_min_p = 0.18
         default_pcie_frac: float | None = 0.08  # Avoids 1.5-2.6 ms/window PCIe waitB stalls on 6 GB cards
         hc_q8 = True  # +6.3 tok/s measured on RTX 3060 6GB vs BF16 HC reads
-        notes.append("Compact <=6-7GB VRAM profile: zero-overhead 1M elastic KV + --lookup-max-t 0 + --mtp-q4 proj + spec=4@0.18 + pcie_frac=0.08")
+        notes.append("Compact <=6-7GB VRAM profile: zero-overhead 1M elastic int8 KV (2.3x Tensor-Core QSA attn) + --lookup-max-t 0 + --mtp-q4 proj + spec=4@0.18 + pcie_frac=0.08")
     elif free_mib <= 13000:
         tier = "mid-8-12gb"
-        kv_format = "q4_0"
+        kv_format = "int8"
         kv_grow = True
         default_ctx = 1_048_576 if is_linux else 16384
         default_kv_res = 16384
@@ -227,10 +229,10 @@ def build_tuning_plan(
         default_min_p = 0.18
         default_pcie_frac = 0.10
         hc_q8 = True
-        notes.append("Mid 8-12GB VRAM profile: zero-overhead 1M elastic KV + Q4 MTP projections + zero-VRAM draft head")
+        notes.append("Mid 8-12GB VRAM profile: zero-overhead 1M elastic int8 KV (Tensor-Core QSA attn) + Q4 MTP projections + zero-VRAM draft head")
     else:
         tier = "high-16gb+"
-        kv_format = "k8v4" if free_mib >= 20000 else "q4_0"
+        kv_format = "int8"
         kv_grow = True
         default_ctx = 1_048_576 if is_linux else 32768
         default_kv_res = 32768
@@ -242,6 +244,13 @@ def build_tuning_plan(
         default_pcie_frac = None
         hc_q8 = True
         notes.append(f"High VRAM ({total_mib} MiB) profile: zero-overhead 1M elastic context + full adaptive caching")
+
+    if vision_gpu:
+        vram_reserve = max(vram_reserve, 1280)
+        notes.append(
+            "CUDA GPU vision enabled (--vision-gpu): reserving 1280 MiB VRAM for strata-vision --gpu "
+            "(~41 ms/384px, ~18 ms/256px; unloads after 180 s idle)"
+        )
 
     target_ctx = parse_context_length(ctx) or default_ctx
     # Stream KV with elastic UVA host pool whenever context exceeds the tier's VRAM-resident window
@@ -259,7 +268,7 @@ def build_tuning_plan(
         )
 
     resident = ram_gib >= 12.0
-    headroom_gib = 1.0 if ram_gib <= 18.0 else 2.5
+    headroom_gib = 1.5 if ram_gib <= 18.0 else 2.5
     if not resident:
         notes.append("RAM < 12 GiB: falling back to --mmap-experts instead of page-locked resident complement")
 
@@ -292,8 +301,9 @@ def build_tuning_plan(
         "OPEN_INFER_PLE_DEDUP": "1",
     }
     if cc_num >= 8.0 or (gpu is not None and not gpu.compute_cap):
-        # Verified 0-ULP Ampere+ prefill kernels (FP32 fused MoE combine+HC write, warp GDN norm, 0-spill QSA TC v2)
+        # Verified Ampere+ prefill kernels (fused MoE combine+HC write, fused HC inject dot-product, warp GDN norm, 0-spill QSA TC v2)
         env_overrides["STRATA_PF_FUSE_COMBINE_WRITE"] = "1"
+        env_overrides["STRATA_PF_FUSE_INJECT"] = "1"
         env_overrides["STRATA_GDN_NORM_WARP"] = "1"
         env_overrides["STRATA_SELECT_TC_V2"] = "1"
     if is_linux:
@@ -310,6 +320,17 @@ def build_tuning_plan(
         env_overrides["STRATA_LOOKAHEAD"] = "0"
         env_overrides["STRATA_IO_PREFETCH"] = "0"
         notes.append("Resident RAM mode: disabled redundant file-tier RouterLookahead/IO prefetch")
+    if turbo == "balanced":
+        # Verified 5/5 (code exec + math + 24K NIAH): Top-5 experts 100% untouched; swaps tail ranks 5-7 to GPU-resident within 0.60 logit margin.
+        env_overrides["STRATA_ROUTE_RESIDENT"] = "0.60"
+        env_overrides["STRATA_ROUTE_RESIDENT_RANKS"] = "5-7"
+        env_overrides["STRATA_ROUTE_RESIDENT_MTP"] = "1"
+        notes.append("Turbo (balanced): tail-rank resident-affinity routing (margin=0.60, ranks 5-7; Top-5 experts untouched)")
+    elif turbo == "max":
+        # Verified 5/5 (code exec + math + 24K NIAH): cache-conditioned logit prior (+0.60) with aligned MTP drafter & unbiased softmax weights.
+        env_overrides["STRATA_ROUTE_PRIOR"] = "0.60"
+        env_overrides["STRATA_ROUTE_PRIOR_MTP"] = "1"
+        notes.append("Turbo (max): cache-conditioned routing prior (lambda=0.60, aligned MTP drafter, unbiased softmax weights)")
 
     return TuningPlan(
         tier_name=tier,

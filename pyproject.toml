@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "think-infer"
 version = "0.1.0"
-description = "Run Qwen4 (Qwen4-35B-A3B) on a 6GB laptop GPU with 1M context & vision — up to 92.5 tok/s (supports 4-12 GB GPUs)"
+description = "Run Qwen4 (Qwen4-35B-A3B) on a 6GB laptop GPU with 1M context & vision — up to 92.5 tok/s exact / 130 tok/s turbo"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"

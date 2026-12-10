@@ -26,7 +26,7 @@ from .vocab import build_draft_vocab
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
     hw = probe_hardware()
-    plan = build_tuning_plan(hw, ctx=args.ctx, cool_mode=args.cool)
+    plan = build_tuning_plan(hw, ctx=args.ctx, cool_mode=args.cool, turbo=args.turbo, vision_gpu=args.vision_gpu)
     print(f"Think-Infer v{__version__} — Hardware & Runtime Diagnostics")
     print("-" * 60)
     print(format_hardware_summary(hw, plan))
@@ -89,6 +89,7 @@ def build_serve_config(
     effort: str = "high",
     enable_mtp: bool = True,
     enable_vision: bool = True,
+    vision_gpu: bool = False,
     vision_max_tokens: int = 512,
     cool_mode: bool = False,
     indexed_head: bool = True,
@@ -96,6 +97,8 @@ def build_serve_config(
     spec_k: int | None = None,
     spec_min_p: float | None = None,
     pcie_frac: float | None = None,
+    turbo: str | None = None,
+    save_profile: bool = True,
     conv_cache_mib: int = 128,
 ) -> tuple[dict, dict[str, str], str]:
     info = inspect_pack_dir(pack_dir)
@@ -107,6 +110,7 @@ def build_serve_config(
     draft_vocab = draft_vocab_override or info["draft_vocab"]
     use_mtp = enable_mtp and info["mtp_dir"] is not None
     use_indexed = indexed_head and use_mtp and draft_vocab is not None and draft_vocab.is_file()
+    use_vision_gpu = bool(vision_gpu and enable_vision and vision_bin and info["mmproj"])
 
     hw = probe_hardware()
     plan = build_tuning_plan(
@@ -118,6 +122,8 @@ def build_serve_config(
         spec_k=spec_k,
         spec_min_p=spec_min_p,
         pcie_frac=pcie_frac,
+        turbo=turbo,
+        vision_gpu=use_vision_gpu,
     )
 
     trunk = str(info["trunk_gguf"])
@@ -129,7 +135,19 @@ def build_serve_config(
     if info["ple_gguf"]:
         engine_args += ["--ple-gguf", str(info["ple_gguf"]), "--ple-inflight", str(plan.ple_inflight)]
     if info["expert_profile"]:
-        engine_args += ["--expert-profile", str(info["expert_profile"])]
+        pack_home = Path(pack_dir).expanduser().resolve() / ".think-infer-home"
+        learned_profile = pack_home / "learned-profile.bin"
+        active_profile = (
+            learned_profile
+            if save_profile and learned_profile.is_file() and learned_profile.stat().st_size > 0
+            else info["expert_profile"]
+        )
+        engine_args += ["--expert-profile", str(active_profile)]
+        if save_profile:
+            engine_args += [
+                "--expert-profile-save", str(learned_profile),
+                "--expert-profile-save-every", "5",
+            ]
 
     engine_args += [
         "--expert-cache", "auto",
@@ -137,6 +155,7 @@ def build_serve_config(
         "--prefill", "auto",
         "--kv", plan.kv_format,
         "--conversation-cache-mib", str(conv_cache_mib),
+        "--conversation-cache-min-tokens", "256",
         "--max-context", str(plan.max_context),
         "--vram-reserve-mib", str(plan.vram_reserve_mib),
         "--lookup-max-t", str(plan.lookup_max_t),
@@ -172,16 +191,20 @@ def build_serve_config(
 
     if enable_vision and vision_bin and info["mmproj"]:
         engine_args.append("--vision")
-        cfg["vision"] = {
+        vis_threads = min(hw.logical_cores, max(4, hw.physical_cores, (hw.logical_cores * 3) // 4))
+        vis_cfg: dict = {
             "exe": str(vision_bin),
             "mmproj": str(info["mmproj"]),
             "model": trunk,
-            "gpu": False,
-            "threads": max(4, hw.physical_cores),
+            "gpu": use_vision_gpu,
+            "threads": vis_threads,
             "max_tokens": vision_max_tokens,
             "elastic": True,
-            "elastic_idle_s": 120,
+            "elastic_idle_s": 180,
         }
+        if use_vision_gpu:
+            vis_cfg["elastic_mib"] = 1200
+        cfg["vision"] = vis_cfg
 
     if use_mtp:
         engine_args += [
@@ -219,6 +242,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         effort=args.effort,
         enable_mtp=not args.no_mtp,
         enable_vision=not args.no_vision,
+        vision_gpu=args.vision_gpu,
         vision_max_tokens=args.vision_max_tokens,
         cool_mode=args.cool,
         indexed_head=not args.no_indexed_head,
@@ -226,6 +250,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         spec_k=args.spec,
         spec_min_p=args.spec_min_p,
         pcie_frac=args.pcie_frac,
+        turbo=args.turbo,
+        save_profile=not args.no_profile_save,
     )
 
     print(f"[think-infer v{__version__}] Starting server -> http://{args.host}:{args.port}/?lang=zh", flush=True)
@@ -286,6 +312,8 @@ def build_parser() -> argparse.ArgumentParser:
     doc = sub.add_parser("doctor", help="Probe GPU/CPU/RAM and display recommended auto-tuning plan")
     doc.add_argument("--ctx", type=parse_context_length, default=None, help="Override context length (e.g. 256k, 1m, 1048576)")
     doc.add_argument("--cool", action="store_true", help="Preview cool/quiet laptop CPU worker budget")
+    doc.add_argument("--turbo", nargs="?", const="balanced", default=None, choices=["balanced", "max"], help="Preview resident-affinity turbo routing (balanced or max)")
+    doc.add_argument("--vision-gpu", action="store_true", help="Preview CUDA GPU vision encoder VRAM budget")
     doc.add_argument("--engine-bin", default=None, help="Explicit path to compiled engine binary")
     doc.add_argument("--vision-bin", default=None, help="Explicit path to compiled vision encoder binary")
     doc.set_defaults(func=_cmd_doctor)
@@ -302,9 +330,12 @@ def build_parser() -> argparse.ArgumentParser:
     srv.add_argument("--draft-vocab", default=None, help="Path to int32 draft vocabulary file")
     srv.add_argument("--no-indexed-head", action="store_true", help="Disable Zero-VRAM Indexed Draft Head")
     srv.add_argument("--no-mtp", action="store_true", help="Disable MTP speculative decoding")
-    srv.add_argument("--no-vision", action="store_true", help="Disable elastic CPU vision encoder")
+    srv.add_argument("--no-vision", action="store_true", help="Disable elastic vision encoder")
+    srv.add_argument("--vision-gpu", action="store_true", help="Run vision encoder on CUDA GPU (~30x faster: ~41 ms/384px, ~18 ms/256px; reserves 1280 MiB VRAM)")
     srv.add_argument("--vision-max-tokens", type=int, default=512, help="Max visual tokens per image")
+    srv.add_argument("--no-profile-save", action="store_true", help="Disable automatic saving/loading of learned hot-expert profile")
     srv.add_argument("--cool", action="store_true", help="Cap CPU workers for cooler/quieter laptops")
+    srv.add_argument("--turbo", nargs="?", const="balanced", default=None, choices=["balanced", "max"], help="Enable resident-affinity routing for 100+ tok/s on 6GB GPUs (balanced: Top-5 untouched; max: cache prior)")
     srv.add_argument("--api-key", default=None, help="Require bearer API key")
     srv.add_argument("--engine-bin", default=None, help="Explicit path to engine binary")
     srv.add_argument("--vision-bin", default=None, help="Explicit path to vision encoder binary")
